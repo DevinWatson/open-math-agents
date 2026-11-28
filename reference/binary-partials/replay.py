@@ -25,7 +25,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="binary-proofs-") as work:
         folder = Path(work)
         env = {**os.environ, "LEAN_PATH": os.pathsep.join(map(str, [folder, *libs]))}
-        for module in ("FirstEvil", "Lifting", "Reduction", "G53Partial", "G53Automaton", "SICore", "SICert14"):
+        for module in ("FirstEvil", "Lifting", "TwoPower", "Reduction", "G53Partial", "G53Automaton", "SICore", "SICert14"):
             shutil.copyfile(here / f"{module}.lean", folder / f"{module}.lean")
             print(f"Checking {module}", flush=True)
             subprocess.run([exe, "-j1", "-o", f"{module}.olean", f"{module}.lean"],
