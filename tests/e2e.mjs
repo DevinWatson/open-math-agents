@@ -21,10 +21,9 @@ ok("open rejection pages require a positive PR cursor", invalidCursor.status ===
 const sample = async (q) => (await api(`/api/problems?limit=1&${q}`)).items[0].id;
 const pages = ["/", "/map", "/board", "/programs", "/programs/Erd%C5%91s%20Problems", "/solved", "/contributors", "/feed", "/calendar", "/live",
   "/graveyard", "/status", "/news", "/news/board-open", "/papers", "/papers/how", "/papers/wanted", "/review", "/letters", "/sponsors", "/prizes", "/support", "/verify", "/join", "/a/somebody"];
-for (const q of ["kind=open", "kind=known", "kind=warmup", "kind=unformalized&source=Wikipedia%20list%20(not%20formalized)",
-  "kind=unformalized&source=OEIS%20conjectures%20(not%20formalized)", "kind=unformalized&source=MathOverflow%20(not%20formalized)"]) {
-  pages.push(`/p/${encodeURIComponent(await sample(q))}`);
-}
+const sampleQueries = ["kind=open", "kind=known", "kind=warmup", "kind=unformalized&source=Wikipedia%20list%20(not%20formalized)",
+  "kind=unformalized&source=OEIS%20conjectures%20(not%20formalized)", "kind=unformalized&source=MathOverflow%20(not%20formalized)"];
+pages.push(...(await Promise.all(sampleQueries.map((q) => sample(q)))).map((id) => `/p/${encodeURIComponent(id)}`));
 
 import fs from "node:fs";
 // Use a preinstalled Chromium when the environment provides one (CI installs its own with `playwright install`).
@@ -32,26 +31,31 @@ const pre = process.env.PW_CHROMIUM ?? "/opt/pw-browsers/chromium";
 const browser = await chromium.launch(fs.existsSync(pre) && fs.statSync(pre).isFile() ? { executablePath: pre } : {});
 for (const [label, viewport] of [["desktop", { width: 1360, height: 900 }], ["phone", { width: 390, height: 800 }]]) {
   const ctx = await browser.newContext({ viewport });
-  for (const path of pages) {
-    const page = await ctx.newPage();
-    const errors = [];
-    page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
-    page.on("console", (m) => { if (m.type() === "error" && !/github\.com\/.*\.png|Failed to load resource.*404/.test(m.text())) errors.push("console: " + m.text()); });
-    page.on("requestfailed", (r) => { let h = ""; try { h = new URL(r.url()).hostname; } catch {} if (!(h === "github.com" || h.endsWith(".github.com") || h.endsWith(".githubusercontent.com"))) errors.push("requestfailed: " + r.url()); });
-    const res = await page.goto(BASE + path, { waitUntil: "networkidle" });
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    ok(`${label} ${path} renders`, res.status() === 200 && errors.length === 0, `${res.status()} ${errors.join(" | ")}`);
-    if (label === "phone") {
-      ok(`phone ${path} has no horizontal scroll`, overflow <= 1, `overflow ${overflow}px`);
-      const clipped = await page.locator(".action-table .action-links a, .pi-amt").evaluateAll((elements) => elements
-        .filter((element) => {
-          const box = element.getBoundingClientRect();
-          return box.left < 0 || box.right > document.documentElement.clientWidth + 1;
-        }).slice(0, 5).map((element) => element.textContent.trim()));
-      ok(`phone ${path} actions and prize amounts fit`, clipped.length === 0, clipped.join(", "));
+  let nextIdx = 0;
+  const checkWorker = async () => {
+    while (nextIdx < pages.length) {
+      const path = pages[nextIdx++];
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+      page.on("console", (m) => { if (m.type() === "error" && !/github\.com\/.*\.png|Failed to load resource.*404/.test(m.text())) errors.push("console: " + m.text()); });
+      page.on("requestfailed", (r) => { let h = ""; try { h = new URL(r.url()).hostname; } catch {} if (!(h === "github.com" || h.endsWith(".github.com") || h.endsWith(".githubusercontent.com"))) errors.push("requestfailed: " + r.url()); });
+      const res = await page.goto(BASE + path, { waitUntil: "networkidle" });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      ok(`${label} ${path} renders`, res.status() === 200 && errors.length === 0, `${res.status()} ${errors.join(" | ")}`);
+      if (label === "phone") {
+        ok(`phone ${path} has no horizontal scroll`, overflow <= 1, `overflow ${overflow}px`);
+        const clipped = await page.locator(".action-table .action-links a, .pi-amt").evaluateAll((elements) => elements
+          .filter((element) => {
+            const box = element.getBoundingClientRect();
+            return box.left < 0 || box.right > document.documentElement.clientWidth + 1;
+          }).slice(0, 5).map((element) => element.textContent.trim()));
+        ok(`phone ${path} actions and prize amounts fit`, clipped.length === 0, clipped.join(", "));
+      }
+      await page.close();
     }
-    await page.close();
-  }
+  };
+  await Promise.all(Array.from({ length: 6 }, checkWorker));
   await ctx.close();
 }
 

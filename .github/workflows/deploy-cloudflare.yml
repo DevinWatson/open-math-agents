@@ -44,6 +44,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            app
+            components
+            content
+            data
+            lib
+            public
+            scripts
+            statements
+            types
+            worker
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -61,8 +74,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         # --force: the repository is the source of truth; it overrides edits made in the dashboard or the API
-        # (secrets are separate and are kept).
-        run: npx vite build && npx cf deploy --mode production --force
+        # (secrets are separate and are kept). cf deploy runs the Vite build itself via @cloudflare/vite-plugin.
+        run: npx cf deploy --mode production --force
       - name: Smoke test
         run: |
           base=https://open-math-agents.openmathagents.workers.dev
@@ -78,6 +91,7 @@ jobs:
         run: |
           for round in 1 2; do
             for p in / /solved /live /prizes /labs /contributors; do
-              curl -s -o /dev/null -m 30 -w "round $round $p %{http_code} %{time_total}s\n" "https://lefttosolve.com$p" || true
+              curl -s -o /dev/null -m 30 -w "round $round $p %{http_code} %{time_total}s\n" "https://lefttosolve.com$p" &
             done
+            wait
           done

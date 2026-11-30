@@ -7,6 +7,7 @@
 //                           index, so loading 20,000+ questions writes about 2,000 rows instead of 70,000
 //   public/map-data.json    the map's static layer, served as a static file (no Worker request)
 // Run after scripts/build_statements.mjs. Usage: node scripts/build_data.mjs
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -27,7 +28,22 @@ const prizeUsd = (p) => { const m = (p ?? "").replace(/,/g, "").match(/[$£](\d+
 // parts only: for a variant, the status describes the main problem, not the variant. Same rule in tools/lint.py.
 const SETTLED_STATE = /^(proved|disproved|solved)\b/;
 // A problem proved here stays an open problem solved here: erdosproblems.com then marks it solved because of our proof.
-const provedHere = (id) => fs.existsSync(path.join(ROOT, "proofs", `${id}.lean`));
+// Sparse CI checkouts omit proofs/ (~250 MB, 30,000+ files): read the file list from the commit tree when absent on disk.
+const PROVED_HERE = (() => {
+  const dir = path.join(ROOT, "proofs");
+  if (fs.existsSync(dir)) {
+    return new Set(fs.readdirSync(dir).filter((f) => f.endsWith(".lean")).map((f) => f.slice(0, -5)));
+  }
+  try {
+    const out = execFileSync("git", ["-C", ROOT, "ls-tree", "--name-only", "HEAD", "proofs/"], {
+      encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
+    });
+    return new Set(out.split("\n").filter((p) => p.startsWith("proofs/") && p.endsWith(".lean")).map((p) => p.slice(7, -5)));
+  } catch {
+    return new Set();
+  }
+})();
+const provedHere = (id) => PROVED_HERE.has(id);
 // formal-conjectures' "textbook" category means a known result found in textbooks (Kummer's criterion, the Poincaré
 // conjecture in dimension ≥ 5, BB(4) = 107, …), not an easy exercise: it is a known result to formalize, scored like
 // one (its upstream difficulty was computed from a lower base, 16 instead of 42). "test" and "API" stay warm-ups.

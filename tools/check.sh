@@ -23,19 +23,12 @@ HAVE="$(git -C "$FC" rev-parse HEAD 2>/dev/null || echo none)"
 cd "$FC"
 # Keep Bash's glob order: two historical filenames can map to the same Lean
 # module. Feed the paths on stdin so large catalogues never hit the argv limit.
-prepare_library() {
-  local source="$ROOT/$1" library=$2 prefix=$3
+# Only modules transitively imported by $MODULE are staged into the workspace
+# instead of copying and Lake-globbing all 40,000+ merged statements/reductions.
+ensure_library() {
+  local source="$ROOT/$1" library=$2
   [ -d "$source" ] || return 0
   mkdir -p "$library" || return 1
-  printf '%s\0' "$source"/*.lean | python3 -I -c '
-import os, re, shutil, sys
-library, prefix = sys.argv[1:]
-for raw in sys.stdin.buffer.read().split(b"\0"):
-    if raw and os.path.exists(raw):
-        name = os.fsdecode(os.path.basename(raw))[:-5]
-        module = prefix + re.sub(r"[^A-Za-z0-9]", "_", name) + ".lean"
-        shutil.copyfile(raw, os.path.join(library, module))
-' "$library" "$prefix" || return 1
   # Merged files were accepted when submissions compiled with Lean's defaults (autoImplicit on, until 30 Nov), and
   # some rely on it (an unbound `n`, an undeclared universe `u`): under the package's autoImplicit = false their library
   # build failed and every proof of their steps got a fault (#44017, #126030). The libraries keep the options those
@@ -56,7 +49,77 @@ else:
 open("lakefile.toml", "w", encoding="utf-8").write(text)
 ' "$library" || return 1
 }
-if ! prepare_library reductions OMAReductions R_ || ! prepare_library statements OMAStatements S_; then
+stage_imported_modules() {
+  case "$MODULE" in
+    OMAReductions.*|OMAStatements.*) ;;
+    *) return 0 ;;
+  esac
+  {
+    [ -d "$ROOT/reductions" ] && printf 'R\0%s\0' "$ROOT/reductions"/*.lean
+    [ -d "$ROOT/statements" ] && printf 'S\0%s\0' "$ROOT/statements"/*.lean
+  } | python3 -I -c '
+import os, re, sys
+
+def strip_comments(s):
+    out, i, n, depth = [], 0, len(s), 0
+    while i < n:
+        if s[i:i+2] == "/-":
+            depth += 1; i += 2
+        elif depth and s[i:i+2] == "-/":
+            depth -= 1; i += 2
+        elif not depth and s[i:i+2] == "--":
+            nl = s.find("\n", i)
+            if nl < 0:
+                break
+            out.append("\n"); i = nl + 1
+        else:
+            if not depth:
+                out.append(s[i])
+            i += 1
+    return "".join(out)
+
+tokens = sys.stdin.buffer.read().split(b"\0")
+sources = {}
+for i in range(0, len(tokens) - 1, 2):
+    kind, raw = tokens[i], tokens[i + 1]
+    if not raw or not os.path.exists(raw):
+        continue
+    name = os.fsdecode(os.path.basename(raw))[:-5]
+    clean = re.sub(r"[^A-Za-z0-9]", "_", name)
+    if kind == b"R":
+        sources[f"OMAReductions.R_{clean}"] = (raw, os.path.join("OMAReductions", f"R_{clean}.lean"))
+    elif kind == b"S":
+        sources[f"OMAStatements.S_{clean}"] = (raw, os.path.join("OMAStatements", f"S_{clean}.lean"))
+
+imp_re = re.compile(r"^\s*import\s+((?:OMAReductions|OMAStatements)\.[A-Za-z0-9_]+)\b", re.M)
+todo = [sys.argv[1]]
+seen = set()
+while todo:
+    mod = todo.pop()
+    if mod in seen or mod not in sources:
+        continue
+    seen.add(mod)
+    raw, dst = sources[mod]
+    with open(raw, "rb") as f:
+        data = f.read()
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    same = False
+    try:
+        if os.path.getsize(dst) == len(data):
+            with open(dst, "rb") as f:
+                same = f.read() == data
+    except OSError:
+        pass
+    if not same:
+        with open(dst, "wb") as f:
+            f.write(data)
+    code = strip_comments(data.decode("utf-8", "replace"))
+    for dep in imp_re.findall(code):
+        if dep not in seen:
+            todo.append(dep)
+' "$MODULE" || return 1
+}
+if ! ensure_library reductions OMAReductions || ! ensure_library statements OMAStatements || ! stage_imported_modules; then
   emit fault "could not prepare merged Lean modules"
   exit 2
 fi

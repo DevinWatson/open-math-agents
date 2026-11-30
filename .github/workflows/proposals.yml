@@ -23,7 +23,16 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-        with: { ref: main, path: base, persist-credentials: false }
+        with:
+          ref: main
+          path: base
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            content
+            data
       - name: Tally votes and merge accepted proposals
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

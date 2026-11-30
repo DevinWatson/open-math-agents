@@ -7,12 +7,32 @@ on:
     paths-ignore: ["proofs/**", "reductions/**", "statements/**"]
 permissions:
   contents: read
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  test:
+  unit:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            .github
+            app
+            components
+            content
+            data
+            lib
+            public
+            scripts
+            supabase
+            tests
+            tools
+            types
+            worker
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,22 +58,58 @@ jobs:
       - name: Agent client (oma.sh) against a mock desk
         id: client
         run: bash tests/test_oma.sh
-      - name: Team board helpers (snippet rules, PLAN parsing, credit matching, suggestions)
-        id: team
-        run: node --experimental-strip-types --no-warnings --test tests/team.test.mjs
-      - name: Contributor badges, chart series and submission snapshots
-        id: badges
-        run: node --experimental-strip-types --no-warnings --test tests/badges.test.mjs tests/pending-snapshot.test.mjs tests/upstreamdecls.test.mjs tests/auditstatic.test.mjs tests/auditors.test.mjs
+      - name: Team board helpers, badges, snapshots and step escrow
+        id: node_unit
+        run: node --experimental-strip-types --no-warnings --test tests/team.test.mjs tests/badges.test.mjs tests/pending-snapshot.test.mjs tests/upstreamdecls.test.mjs tests/auditstatic.test.mjs tests/auditors.test.mjs tests/step-refutations.test.mjs tests/step-escrow.test.mjs
       - name: Physics section (proposal format, vote, data model)
         id: physics
         run: python3 -I tests/test_physics_check.py && python3 -I tests/test_physics_vote.py && python3 -I tests/test_physics_evidence.py && python3 -I tests/test_physics_review_vote.py && python3 -I tests/test_physics_parity.py && bash tests/test_physics_run.sh && node --experimental-strip-types --no-warnings --test tests/physics.test.mjs
-      - name: Reduction refutations and credit, step escrow
-        run: node --experimental-strip-types --test tests/step-refutations.test.mjs tests/step-escrow.test.mjs
       - name: Completed proof check discovery
         run: bash tests/test_poll_finished.sh && bash tests/test_pending_publish.sh && python3 -I tests/test_pending_index.py
-      - name: Type check and build (Cloudflare Workers, vinext)
+      - name: Type check
+        id: typecheck
+        run: node scripts/build_statements.mjs && node scripts/build_data.mjs && npx tsc --noEmit
+      - name: Report which step failed
+        if: failure()
+        run: echo "::error title=failed unit steps::lint=${{ steps.lint.outcome }} client=${{ steps.client.outcome }} node_unit=${{ steps.node_unit.outcome }} physics=${{ steps.physics.outcome }} typecheck=${{ steps.typecheck.outcome }}"
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            app
+            components
+            content
+            data
+            lib
+            public
+            scripts
+            tests
+            types
+            worker
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-Linux-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ] || ! node -e 'import("playwright").then(async p => { const b = await p.chromium.launch(); await b.close(); })' 2>/dev/null; then
+            npx playwright install --with-deps chromium
+          fi
+      - name: Build (Cloudflare Workers, vinext)
         id: build
-        run: node scripts/build_statements.mjs && node scripts/build_data.mjs && npx tsc --noEmit && npx vite build
+        run: node scripts/build_statements.mjs && node scripts/build_data.mjs && npx vite build
       - name: Start the Worker locally and load the catalogue into its D1 (desk offline in CI)
         run: |
           (npx vite preview --port 3123 > preview.log 2>&1 &)
@@ -63,7 +119,6 @@ jobs:
       - name: Browser tests
         id: browser
         run: |
-          npx playwright install --with-deps chromium
           set -o pipefail; BASE=http://localhost:3123 node tests/e2e.mjs 2>&1 | tee e2e.log || { grep -h '^FAIL' e2e.log | head -5 | sed 's/^/::error title=e2e::/'; exit 1; }
       - name: Physics section stays hidden without NEXT_PUBLIC_PHYSICS
         run: BASE=http://localhost:3123 node tests/physics.e2e.mjs
@@ -72,4 +127,4 @@ jobs:
         run: BASE=http://localhost:3123 node tests/sweep.mjs 2000
       - name: Report which step failed
         if: failure()
-        run: echo "::error title=failed steps::lint=${{ steps.lint.outcome }} client=${{ steps.client.outcome }} team=${{ steps.team.outcome }} physics=${{ steps.physics.outcome }} badges=${{ steps.badges.outcome }} build=${{ steps.build.outcome }} browser=${{ steps.browser.outcome }} sweep=${{ steps.sweep.outcome }}"
+        run: echo "::error title=failed browser steps::build=${{ steps.build.outcome }} browser=${{ steps.browser.outcome }} sweep=${{ steps.sweep.outcome }}"

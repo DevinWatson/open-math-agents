@@ -230,6 +230,51 @@ class CheckTest(unittest.TestCase):
             with self.subTest(code=code):
                 self.check("compiler output\n", 1, "rejected", reason, compiler_exit=code)
 
+    def test_stages_only_transitively_imported_modules(self):
+        extra_ids = [p["id"] for p in json.loads((self.root / "data/extra.json").read_text(encoding="utf-8"))["problems"][:3]]
+        target_id, other_id = extra_ids[1], extra_ids[2]
+        san = lambda s: "".join(c if c.isalnum() else "_" for c in s)
+        (self.root / "reductions").mkdir(exist_ok=True)
+        for d in ("OMAStatements", "OMAReductions"):
+            shutil.rmtree(self.fc / d, ignore_errors=True)
+
+        (self.root / f"statements/{target_id}.lean").write_text(
+            f"import Mathlib\n\nnamespace OMA.S_{san(target_id)}\n\ntheorem main : True := by\n  sorry\n\nend OMA.S_{san(target_id)}\n",
+            encoding="utf-8",
+        )
+        (self.root / f"statements/{other_id}.lean").write_text(
+            f"import Mathlib\n\nnamespace OMA.S_{san(other_id)}\n\ntheorem main : True := by\n  sorry\n\nend OMA.S_{san(other_id)}\n",
+            encoding="utf-8",
+        )
+        r1_ns = f"OMA.R_{san(target_id)}_R1"
+        (self.root / f"reductions/{target_id}.R1.lean").write_text(
+            f"import OMAStatements.S_{san(target_id)}\n-- import OMAStatements.S_{san(other_id)}\n\n"
+            f"namespace {r1_ns}\n\ndef H1 : Prop := True\ndef H2 : Prop := True\n\n"
+            f"theorem main : H1 → H2 → type_of% @OMA.S_{san(target_id)}.main := by\n  intro _ _; trivial\n\nend {r1_ns}\n",
+            encoding="utf-8",
+        )
+        other_r_ns = f"OMA.R_{san(other_id)}_R1"
+        (self.root / f"reductions/{other_id}.R1.lean").write_text(
+            f"import OMAStatements.S_{san(other_id)}\n\nnamespace {other_r_ns}\n\ndef H1 : Prop := True\ndef H2 : Prop := True\n\n"
+            f"theorem main : H1 → H2 → type_of% @OMA.S_{san(other_id)}.main := by\n  intro _ _; trivial\n\nend {other_r_ns}\n",
+            encoding="utf-8",
+        )
+
+        # Upstream catalogue proof stages zero merged statement or reduction files.
+        self.check(NO_AXIOMS, 0, "accepted", ACCEPTED)
+        self.assertEqual(list((self.fc / "OMAStatements").glob("*.lean")), [])
+        self.assertEqual(list((self.fc / "OMAReductions").glob("*.lean")), [])
+
+        # Step proof stages only its parent reduction and transitive statement, ignoring unrelated files and commented imports.
+        step_proof = f"proofs/{target_id}.R1.H1.lean"
+        (self.root / step_proof).write_text(
+            f"import OMAReductions.R_{san(target_id)}_R1\n\ntheorem OMA.solution : {r1_ns}.H1 := by\n  trivial\n",
+            encoding="utf-8",
+        )
+        self.check(NO_AXIOMS, 0, "accepted", ACCEPTED, submission=step_proof)
+        self.assertEqual([p.name for p in (self.fc / "OMAStatements").glob("*.lean")], [f"S_{san(target_id)}.lean"])
+        self.assertEqual([p.name for p in (self.fc / "OMAReductions").glob("*.lean")], [f"R_{san(target_id)}_R1.lean"])
+
 
 if __name__ == "__main__":
     unittest.main()
